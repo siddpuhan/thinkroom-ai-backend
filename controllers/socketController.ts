@@ -1,74 +1,18 @@
-import express from "express";
-import cors from "cors";
-import dotenv from "dotenv";
-dotenv.config({ path: new URL("./.env", import.meta.url) });
-import { createServer } from "http";
-import { Server } from "socket.io";
+import { Server, Socket } from "socket.io";
+import { detectPersona } from "../ai/router.js";
+import { processPersonaStream } from "../ai/groqService.js";
+import { PrefilterService } from "../services/ai/PrefilterService.js";
+import { GroqExtraction } from "../services/ai/GroqExtraction.js";
+import { TaskService } from "../services/tasks/TaskService.js";
+import { DecisionWorkflow } from "../services/decisions/DecisionWorkflow.js";
+import { DocumentService } from "../services/documents/DocumentService.js";
+import { ConversationBuffer } from "../services/ai/ConversationBuffer.js";
+import { NotesDispatcher } from "../services/notes/NotesDispatcher.js";
+import { NotesService } from "../services/notes/NotesService.js";
+import { SummaryBuilder } from "../services/summary/SummaryBuilder.js";
+import { MemoryService } from "../services/memory/MemoryService.js";
 
-import connectDB from "./config/db.js";
-import messageRoutes from "./routes/messageRoutes.js";
-import resourceRoutes from "./routes/resourceRoutes.js";
-import { syncUser } from "./controllers/userController.js";
-import { detectPersona } from "./ai/router.js";
-import { processPersonaStream } from "./ai/groqService.js";
-import { PrefilterService } from "./services/ai/PrefilterService.js";
-import { GroqExtraction } from "./services/ai/GroqExtraction.js";
-import { TaskService } from "./services/tasks/TaskService.js";
-import { DecisionPrefilter } from "./services/ai/DecisionPrefilter.js";
-import { GroqDecisionExtraction } from "./services/ai/GroqDecisionExtraction.js";
-import { DocumentService } from "./services/documents/DocumentService.js";
-import { ConversationBuffer } from "./services/ai/ConversationBuffer.js";
-import { NotesDispatcher } from "./services/notes/NotesDispatcher.js";
-import { NotesService } from "./services/notes/NotesService.js";
-import { DecisionWorkflow } from "./services/decisions/DecisionWorkflow.js";
-import { SummaryBuilder } from "./services/summary/SummaryBuilder.js";
-import { MemoryService } from "./services/memory/MemoryService.js";
-
-// ============================================================
-// SERVER SETUP
-// ============================================================
-
-const corsOptions = {
-  origin: true,
-  credentials: true
-};
-
-const app = express();
-const httpServer = createServer(app);
-const io = new Server(httpServer, {
-  cors: corsOptions,
-  transports: ['websocket', 'polling']
-});
-const PORT = process.env.PORT || 5000;
-
-app.use(cors(corsOptions));
-app.use(express.json());
-
-// Health check
-app.get("/api/ping", (req, res) => {
-  res.json({ status: "ok", timestamp: Date.now() });
-});
-
-app.get("/", (req, res) => {
-  res.status(200).json({
-    success: true,
-    message: "ThinkRoom AI backend is running",
-  });
-});
-
-app.use("/api/messages", messageRoutes);
-app.use("/api/resources", resourceRoutes);
-app.post("/api/users/sync", syncUser);
-
-app.get("/api/memory/:roomId", async (req, res) => {
-  try {
-    const info = await MemoryService.getDebugInfo(req.params.roomId);
-    res.json({ success: true, ...info });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
+export const setupSocket = (io: Server) => {
 // ============================================================
 // TASK EXTRACTION PIPELINE
 // Completely isolated from persona routing and chat rendering.
@@ -366,7 +310,7 @@ io.on("connection", (socket) => {
   socket.on("restore_document", async ({ docId, roomId }) => {
     console.log(`[SOCKET] ♻️ restore_document: doc=${docId} in room=${roomId}`);
     try {
-      const updatedDoc = await DocumentService.restore(docId);
+      const updatedDoc = await (DocumentService as any).restore(docId);
       io.to(roomId).emit("document_updated", updatedDoc);
       MemoryService.triggerBackgroundRebuild(roomId);
       console.log(`[SOCKET] ✅ document_updated (restored) emitted to room ${roomId}`);
@@ -379,7 +323,7 @@ io.on("connection", (socket) => {
   socket.on("hard_delete_document", async ({ docId, roomId }) => {
     console.log(`[SOCKET] 🔥 hard_delete_document: doc=${docId} in room=${roomId}`);
     try {
-      await DocumentService.hardDelete(docId);
+      await (DocumentService as any).hardDelete(docId);
       io.to(roomId).emit("document_deleted", { docId });
       MemoryService.triggerBackgroundRebuild(roomId);
       console.log(`[SOCKET] ✅ document_deleted emitted to room ${roomId}`);
@@ -506,30 +450,4 @@ io.on("connection", (socket) => {
   });
 });
 
-// ============================================================
-// START SERVER
-// ============================================================
-
-const startServer = async () => {
-  await connectDB();
-
-  httpServer.on('error', (err) => {
-    if (err.code === 'EADDRINUSE') {
-      console.error(`\n❌ Port ${PORT} is already in use.`);
-      console.error(`   Run this to fix it: Get-Process -Name node | Stop-Process -Force`);
-      console.error(`   Or close the other terminal running npm run dev\n`);
-      process.exit(1);
-    }
-    throw err;
-  });
-
-  httpServer.listen(PORT, () => {
-    console.log(`\n🚀 ThinkRoom AI Server running on port ${PORT}`);
-    console.log(`📡 Socket.IO ready`);
-    console.log(`🧠 Task extraction pipeline active`);
-    console.log(`👻 Shadow AI decision pipeline active`);
-    console.log(`─────────────────────────────────────\n`);
-  });
 };
-
-startServer();

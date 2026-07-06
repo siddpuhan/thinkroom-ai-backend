@@ -1,6 +1,7 @@
 // MemoryCache.js — In-memory singleton cache for Room Memory
 
 class MemoryCacheClass {
+  cache: any = {};
   constructor() {
     // Map<roomId, { contextString: string, tokenCount: number, updatedAt: number }>
     this.cache = new Map();

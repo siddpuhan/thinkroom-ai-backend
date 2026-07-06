@@ -116,6 +116,17 @@ export class DocumentService {
   }
 
   /**
+   * Get a recent document of a specific category in the last 15 minutes.
+   */
+  static async getRecentDocument(roomId, category) {
+    const result = await pool.query(
+      `SELECT id FROM documents WHERE room_id = $1 AND category = $2 AND created_at > NOW() - INTERVAL '15 minutes' AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1`,
+      [roomId, category]
+    );
+    return result.rows[0];
+  }
+
+  /**
    * Soft delete a document.
    */
   static async softDelete(docId) {

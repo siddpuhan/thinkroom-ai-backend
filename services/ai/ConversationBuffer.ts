@@ -7,6 +7,7 @@ const ANALYSIS_COOLDOWN_MS = 8_000;    // Wait 8 seconds of quiet before analyzi
 const DEDUP_COOLDOWN_MS = 20_000;      // Allow re-analysis every 20 seconds
 
 class ConversationBufferClass {
+  rooms: any = {};
   constructor() {
     // Map<roomId, { messages: Array, lastAnalyzedAt: number, analysisTimer: NodeJS.Timeout | null }>
     this.rooms = new Map();

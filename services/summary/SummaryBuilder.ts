@@ -86,17 +86,37 @@ Focus on: Messages missed, tasks assigned, decisions finalized, important discus
         highlights: parsed.highlights || [],
       };
 
-      // Save to database as a Document
-      const savedDocument = await DocumentService.create({
-        roomId,
-        category: documentCategory,
-        title: parsed.title,
-        status: 'final',
-        summary: parsed.content.substring(0, 200) + '...',
-        content: JSON.stringify(contentObj),
-        participants: parsed.participants || [],
-        confidence: 0.9,
-      });
+      // Check if a very recent summary of the same type exists (last 15 mins)
+      const recentDoc = await DocumentService.getRecentDocument(roomId, documentCategory);
+
+      let savedDocument;
+      if (recentDoc) {
+        // Update existing summary
+        savedDocument = await DocumentService.update(recentDoc.id, {
+          title: parsed.title,
+          status: 'final',
+          summary: parsed.content.substring(0, 200) + '...',
+          content: JSON.stringify(contentObj),
+          participants: parsed.participants || [],
+          sourceMessages: [],
+          confidence: 0.9,
+        });
+        logger.info("SUMMARY_BUILDER", `🔄 Updated existing recent summary ${savedDocument.id}`);
+      } else {
+        // Save to database as a new Document
+        savedDocument = await DocumentService.create({
+          roomId,
+          category: documentCategory,
+          title: parsed.title,
+          status: 'final',
+          summary: parsed.content.substring(0, 200) + '...',
+          content: JSON.stringify(contentObj),
+          participants: parsed.participants || [],
+          sourceMessages: [],
+          confidence: 0.9,
+        });
+        logger.info("SUMMARY_BUILDER", `✅ Created new summary ${savedDocument.id}`);
+      }
 
       return savedDocument;
 

@@ -40,7 +40,7 @@ export async function processPersonaStream(roomId, messageId, cleanPrompt, perso
 
     // 4. Initialize Stream with retry mechanism
     const stream = await withRetry(() => groq.chat.completions.create({
-      messages,
+      messages: messages as any,
       model: persona.model,
       stream: true,
     }));

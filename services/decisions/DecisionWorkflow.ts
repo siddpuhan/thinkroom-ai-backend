@@ -44,8 +44,8 @@ function serializeSourceMessages(messages) {
 export class DecisionWorkflow {
   static shouldFinalize(candidate, evaluation, reason = 'message') {
     const participants = Array.isArray(evaluation.participants) ? evaluation.participants.filter(Boolean) : [];
-    const hasConsensus = Boolean(evaluation.hasConsensus ?? true);
-    const noContradiction = !Boolean(evaluation.contradictionDetected);
+    const hasConsensus = Boolean(evaluation.decision && evaluation.decision.length > 5);
+    const noContradiction = !evaluation.contradictionDetected;
     const confidence = Number.parseFloat(evaluation.confidence || candidate?.confidence || 0) || 0;
     const enoughMessages = reason === 'inactivity' || (candidate?.messagesSinceCandidate || 0) >= MIN_MESSAGES_AFTER_CANDIDATE;
 
@@ -79,19 +79,32 @@ export class DecisionWorkflow {
     const activeCandidate = state.candidate || await this.loadActiveCandidate(roomId);
 
     if (!activeCandidate) {
+      if (state.isAnalyzing) return; // Prevent concurrent duplicate creation
+      
       const filterResult = DecisionPrefilter.analyze(window);
       if (!filterResult.shouldAnalyze) {
         return;
       }
 
-      await this.createCandidate(roomId, io, window, filterResult.matchedPhrases);
+      state.isAnalyzing = true;
+      try {
+        await this.createCandidate(roomId, io, window, filterResult.matchedPhrases);
+      } finally {
+        state.isAnalyzing = false;
+      }
       return;
     }
 
     state.candidate = activeCandidate;
     state.messagesSinceCandidate += 1;
 
-    await this.reviewCandidate({ roomId, io, reason: 'message' });
+    if (state.isReviewing) return; // Prevent concurrent reviews
+    state.isReviewing = true;
+    try {
+      await this.reviewCandidate({ roomId, io, reason: 'message' });
+    } finally {
+      state.isReviewing = false;
+    }
   }
 
   static async createCandidate(roomId, io, window, matchedPhrases = []) {
@@ -153,10 +166,12 @@ export class DecisionWorkflow {
 
     try {
       // Decode content for candidate comparison
-      let candidateContent = {};
+      let candidateContent: any = {};
       try {
         candidateContent = JSON.parse(candidate.content || '{}');
-      } catch (e) {}
+      } catch {
+        // Ignored
+      }
 
       const legacyCandidate = {
         title: candidate.title,
