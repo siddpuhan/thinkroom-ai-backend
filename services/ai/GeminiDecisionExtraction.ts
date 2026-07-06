@@ -1,4 +1,4 @@
-// GroqDecisionExtraction.js — Gemini-powered decision/document extraction from conversation windows.
+// GeminiDecisionExtraction.ts — Gemini-powered decision/document extraction from conversation windows.
 // Only called AFTER DecisionPrefilter passes. Analyzes 10-20 messages as a conversation.
 
 import { googleAI, withRetry } from '../../utils/geminiClient.js';
@@ -6,7 +6,7 @@ import dotenv from 'dotenv';
 import { logger } from '../../utils/logger.js';
 dotenv.config();
 
-export class GroqDecisionExtraction {
+export class GeminiDecisionExtraction {
   /**
    * Analyze a conversation window and extract decisions/documents.
    * @param {Array<{text: string, sender_name: string}>} messageWindow - Recent messages
@@ -160,4 +160,3 @@ Conversation:
     }
   }
 }
-

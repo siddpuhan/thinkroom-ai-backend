@@ -1,4 +1,4 @@
-// GroqExtraction.js — AI Task Extraction Pipeline (Migrated to Gemini)
+// GeminiExtraction.ts — AI Task Extraction Pipeline
 // Responsibility: Given a message, extract structured task JSON via Gemini LLM.
 // IMPORTANT: assigned_to stores a display NAME string (not a user FK id).
 // This avoids PostgreSQL foreign key violations entirely.
@@ -13,7 +13,7 @@ dotenv.config();
 // Minimum confidence for a task to be accepted
 const CONFIDENCE_THRESHOLD = 0.6;
 
-export class GroqExtraction {
+export class GeminiExtraction {
   /**
    * Extract one or more structured tasks from a message.
    * Returns an array of task objects, or empty array if none detected.
@@ -164,4 +164,3 @@ Message: "How are you doing today?"
     return tasks.length > 0 ? tasks[0] : null;
   }
 }
-
