@@ -284,3 +284,29 @@ test("proposal and ambiguous commitment use explicit abstention instead of fabri
     assert.deepEqual(parsed.events[0]?.evidence_message_ids, [messageId]);
   }
 });
+
+test("new commitment guidance requires initial_status and forbids a redundant deadline date key", () => {
+  const prompt = GroqPromptManager.getSystemPrompt("");
+  assert.match(prompt, /create_task payload MUST include title and initial_status/);
+  assert.match(prompt, /Never omit initial_status/);
+  assert.match(prompt, /Never add a separate "date" or "due_date" key/);
+
+  const parsed = GroqJsonParser.parse(JSON.stringify({
+    schema_version: "2.0",
+    events: [{
+      schema_version: "2.0", event_type: "create_task", confidence: 0.95,
+      evidence_message_ids: [messageId],
+      payload: {
+        title: "Prepare the API testing checklist",
+        initial_status: "pending",
+        deadline: {
+          iso: "2027-01-15T23:59:59+00:00", precision: "date", timezone: "UTC",
+          source_text: "2027-01-15", date: "2027-01-15"
+        }
+      }
+    }]
+  }));
+  assert.equal(parsed.events.length, 0);
+  assert.equal(parsed.invalid_events.length, 1);
+  assert.match(parsed.invalid_events[0]?.validation_issues?.[0]?.path || "", /payload.deadline/);
+});

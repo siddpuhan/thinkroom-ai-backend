@@ -178,10 +178,10 @@ export const setupSocket = (io: Server, deps?: SocketSetupDeps) => {
           ...t,
           assignedToName: t.assigned_to_name || null,
         }));
-        if (typeof callback === 'function') callback(normalized);
+        if (typeof callback === 'function') callback(normalized, { success: true });
       } catch (err: any) {
         console.error(`[SOCKET] ❌ get_tasks error:`, err?.message);
-        if (typeof callback === 'function') callback([]);
+        if (typeof callback === 'function') callback([], { success: false, error: err?.message === "Unauthorized room access" ? "Unauthorized room access" : "Failed to load tasks" });
       }
     });
 

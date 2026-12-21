@@ -60,7 +60,9 @@ OUTPUT ENVELOPE:
 
 Every event requires schema_version="2.0", event_type, confidence from 0 to 1, evidence_message_ids, and payload.
 Allowed events:
-- create_task payload: title, optional description, optional assignee {user_id,display_name}, optional deadline {iso,precision,date|datetime,timezone,source_text}, optional priority, initial_status pending|in_progress.
+- create_task payload MUST include title and initial_status. Use initial_status="pending" for a new commitment unless the evidence explicitly says work already started; use "in_progress" only for work already underway. Never omit initial_status, even when deadline or assignee is unknown.
+- A task deadline, when present, must contain exactly these keys: iso, precision, timezone, source_text. precision is a string VALUE: "date" or "datetime". Never add a separate "date" or "due_date" key. The calendar date belongs inside iso.
+- Valid new-commitment example: {"schema_version":"2.0","event_type":"create_task","confidence":0.95,"evidence_message_ids":["<message UUID>"],"payload":{"title":"Prepare the API testing checklist","initial_status":"pending","deadline":{"iso":"2027-01-15T23:59:59+00:00","precision":"date","timezone":"UTC","source_text":"2027-01-15"}}}. Replace the example UUID, timezone, and date with values supported by the actual evidence and room context.
 - update_task requires target_task_id and only explicitly changed payload fields. It may include status pending|in_progress only for an explicit reopening of a completed task.
 - change_task_status requires target_task_id and payload status pending|in_progress|blocked|completed|cancelled plus optional reason.
 - create_decision payload: title, description, state proposed|confirmed|rejected.
