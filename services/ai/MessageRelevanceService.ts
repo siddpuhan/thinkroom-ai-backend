@@ -22,13 +22,17 @@ interface SingleMessageResult {
   carriesContext: boolean;
 }
 
-const ACTION_PATTERN = /\b(assign|prepare|finish|complete|fix|implement|update|review|create|submit|send|handle|check|write|build|deploy|test|schedule|book|coordinate|organize|organise|lead|host|conduct|document|migrate|optimi[sz]e|investigate|resolve|verify|approve|backup|rotate|push|set\s*up|look\s+into|take\s+care|do\s+it|work\s+on)(?:s|ed|ing)?\b/i;
+const ACTION_PATTERN = /\b(assign|prepare|finish|complete|fix|implement|update|review|create|submit|send|handle|check|write|build|deploy|test|schedule|book|coordinate|organize|organise|lead|host|conduct|hir(?:e|ing)|recruit|onboard|document|migrate|optimi[sz]e|investigate|resolve|verify|approve|backup|rotate|push|set\s*up|look\s+into|take\s+care|do\s+it|work\s+on)(?:s|ed|ing)?\b/i;
 const REQUEST_PATTERN = /\b(please|can you|could you|would you|will you|can someone|we need(?: someone)? to|need(?:s)? to|should|must|have to|has to|make sure|remember to|don't forget to)\b/i;
 const COMMITMENT_PATTERN = /\b(i['’]?ll|i will|i['’]?m going to|i am going to|let me|i can|i['’]?m handling|i am handling|i['’]?ll take care|i will take care)\b/i;
 const DECISION_PATTERN = /\b(we(?:'ve| have)? decided|we agreed|we finalized|we finalised|we (?:chose|selected|went with)|let['’]?s (?:use|go with|proceed with|choose|select|switch to)|(?:will|shall) use|instead of|it is|option\s+[a-z0-9]+)\b/i;
 const CORRECTION_PATTERN = /\b(actually|instead|rather|change that|make that|scratch that|on second thought)\b/i;
 const TIME_PATTERN = /\b(today|tomorrow|tonight|eod|end of day|asap|next week|this week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekly|daily|by\s+\w+|before\s+\w+|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i;
 const MEETING_PATTERN = /\b(meeting|meet|sync|standup|call|demo|review session|appointment)\b/i;
+const TEAM_PLAN_PATTERN = /\bwe\s+(?:will|are going to|plan to)\b[^.!?]{0,100}\b(?:hir(?:e|ing)|recruit|onboard|start\s+(?:the\s+)?hiring)\b/i;
+const TEAM_EVENT_PATTERN = /\b(?:party|celebration|team event|offsite|workshop)\b/i;
+const TEAM_EVENT_DETAIL_PATTERN = /\b(?:all|everyone)\s+(?:are|is)\s+invited\b|\b\d{1,2}(?:st|nd|rd|th)\b|\b(?:new year|year.end|christmas)\s+eve\b/i;
+const EVENT_INSTRUCTION_PATTERN = /\b(?:should|must|need to|have to)\b[^.!?]{0,80}\b(?:wear|dress|bring|arrive|attend|come in)\b/i;
 const TECH_PATTERN = /\b(api|authentication|auth|frontend|backend|database|postgres(?:ql)?|mongo(?:db)?|redis|react|next\.?(?:js)?|typescript|javascript|server|client|deployment|vercel|module|integration|unit tests?|tests?|query|queries|endpoint|latency|memory leak|session|cookie|css|safari|github actions|pipeline|architecture|schema|migration|repository|repo|pull request|pr|release|production|staging|security|scope|token|cache|socket\.?(?:io)?|hydration|component|package|dependencies|eslint|tailwind|workflow|readme)\b/i;
 const STATUS_PATTERN = /\b(is|are|was|were|has been|have been|is now|are now)?\s*(ready|complete|completed|done|blocked|failing|failed|broken|resolved|fixed|shipped|deployed|delayed|postponed|approved|rejected|at risk|on track)\b/i;
 const PROBLEM_PATTERN = /\b(error|bug|issue|failure|failing|broken|blocked|risk|leak|latency|timeout|mismatch|double login|not working|isn['’]?t working|won['’]?t work|crash|limitation)\b/i;
@@ -159,6 +163,24 @@ export class MessageRelevanceService {
     if (hasMeeting && hasTime) {
       score += 0.52;
       reasons.push("scheduled-event");
+      strongPositive = true;
+    }
+
+    if (TEAM_PLAN_PATTERN.test(text)) {
+      score = Math.max(score, 0.72);
+      reasons.push("team-plan");
+      strongPositive = true;
+    }
+
+    if (TEAM_EVENT_PATTERN.test(text) && (hasTime || TEAM_EVENT_DETAIL_PATTERN.test(text))) {
+      score = Math.max(score, 0.72);
+      reasons.push("dated-team-event");
+      strongPositive = true;
+    }
+
+    if (hasRelevantContext && EVENT_INSTRUCTION_PATTERN.test(text)) {
+      score = Math.max(score, 0.72);
+      reasons.push("contextual-instruction");
       strongPositive = true;
     }
 

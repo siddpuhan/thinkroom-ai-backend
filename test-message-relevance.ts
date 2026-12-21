@@ -75,6 +75,30 @@ test("completion, cancellation, rescheduling, objections, and reference decision
   }
 });
 
+test("room 101 hiring proposal, agreement, and dated plan reach extraction without treating greetings as work", () => {
+  const cases = [
+    "i think we should hire some new developers in our team",
+    "yah we will also we will hire some managers too",
+    "good then we will start hiring process since friday onwards"
+  ];
+  for (const message of cases) {
+    const result = MessageRelevanceService.classifyBurst(asMessages([message]));
+    assert.notEqual(result.classification, "ordinary", message);
+  }
+  const burst = MessageRelevanceService.classifyBurst(asMessages(cases));
+  assert.equal(burst.relevantMessageIds.length, 3);
+  assert.equal(MessageRelevanceService.classifyBurst(asMessages(["hi sid"])).classification, "ordinary");
+});
+
+test("room 101 dated party announcement and follow-up instruction preserve context across bursts", () => {
+  const announcement = "we will be having a new year party on 31st eve all are invited";
+  const attire = "boys should wear suit and girl must come in dress";
+  assert.equal(MessageRelevanceService.classifyBurst(asMessages([announcement])).classification, "relevant");
+  const contextual = MessageRelevanceService.classifyBurst(asMessages([attire]), asMessages([announcement]));
+  assert.equal(contextual.classification, "relevant");
+  assert.equal(MessageRelevanceService.classifyBurst(asMessages(["we should go to a party someday"])).classification, "ordinary");
+});
+
 test("context survives ordinary interjections and more than ten messages", () => {
   const history = asMessages([
     "Please complete the deployment.",
