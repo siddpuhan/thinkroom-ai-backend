@@ -310,3 +310,27 @@ test("new commitment guidance requires initial_status and forbids a redundant de
   assert.equal(parsed.invalid_events.length, 1);
   assert.match(parsed.invalid_events[0]?.validation_issues?.[0]?.path || "", /payload.deadline/);
 });
+
+
+test("explicit named work without verified identity remains an unassigned task candidate", () => {
+  const prompt = GroqPromptManager.getSystemPrompt("");
+  assert.match(prompt, /Ram will do API testing today/);
+  assert.match(prompt, /still create the task WITHOUT an assignee/);
+  assert.match(prompt, /not an Observation note/);
+
+  const parsed = GroqJsonParser.parse(JSON.stringify({
+    schema_version: "2.0",
+    events: [{
+      schema_version: "2.0", event_type: "create_task", confidence: 0.9,
+      evidence_message_ids: [messageId],
+      payload: { title: "Do API testing", initial_status: "pending" }
+    }]
+  }));
+  assert.equal(parsed.invalid_events.length, 0);
+  assert.equal(parsed.events.length, 1);
+  assert.equal(parsed.events[0]?.event_type, "create_task");
+  if (parsed.events[0]?.event_type === "create_task") {
+    assert.equal(parsed.events[0].payload.assignee, undefined);
+    assert.equal(parsed.events[0].payload.initial_status, "pending");
+  }
+});

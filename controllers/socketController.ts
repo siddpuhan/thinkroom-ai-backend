@@ -180,8 +180,9 @@ export const setupSocket = (io: Server, deps?: SocketSetupDeps) => {
         }));
         if (typeof callback === 'function') callback(normalized, { success: true });
       } catch (err: any) {
-        console.error(`[SOCKET] ❌ get_tasks error:`, err?.message);
-        if (typeof callback === 'function') callback([], { success: false, error: err?.message === "Unauthorized room access" ? "Unauthorized room access" : "Failed to load tasks" });
+        const unauthorized = err?.message === 'Unauthorized room access';
+        console.warn('[SOCKET] get_tasks rejected', { socketId: socket.id, joinedRoom: socket.rooms.has(String(roomId)), reason: unauthorized ? 'unauthorized' : 'load_failed' });
+        if (typeof callback === 'function') callback([], { success: false, error: unauthorized ? 'Unauthorized room access' : 'Failed to load tasks' });
       }
     });
 
@@ -360,7 +361,7 @@ export const setupSocket = (io: Server, deps?: SocketSetupDeps) => {
         const decisions = await DecisionService.getByRoom(authorizedRoomId, resolveDB());
         if (typeof callback === 'function') callback({ success: true, decisions });
       } catch (err: any) {
-        console.error(`[SOCKET] get_decisions error:`, err?.message);
+        console.warn('[SOCKET] get_decisions rejected', { socketId: socket.id, joinedRoom: socket.rooms.has(String(roomId)), reason: err?.message === 'Unauthorized room access' ? 'unauthorized' : 'load_failed' });
         const safeError = err?.message === 'Unauthorized room access'
           ? 'Unauthorized room access'
           : 'Failed to load decisions';
