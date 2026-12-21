@@ -27,7 +27,21 @@ export class GroqPromptManager {
                   evidence_message_ids: { type: "array", minItems: 1, maxItems: 20, items: { type: "string", format: "uuid" } },
                   target_task_id: { type: ["string", "null"], format: "uuid" },
                   target_decision_id: { type: ["string", "null"], format: "uuid" },
-                  payload: { type: "object", additionalProperties: true }
+                  payload: {
+                    type: "object",
+                    properties: {
+                      assignee: {
+                        type: ["object", "null"],
+                        properties: {
+                          user_id: { type: "string", format: "uuid" },
+                          display_name: { type: "string" }
+                        },
+                        required: ["user_id", "display_name"],
+                        additionalProperties: false
+                      }
+                    },
+                    additionalProperties: true
+                  }
                 },
                 required: ["schema_version", "event_type", "confidence", "evidence_message_ids", "payload"]
               }
@@ -61,15 +75,16 @@ OUTPUT ENVELOPE:
 Every event requires schema_version="2.0", event_type, confidence from 0 to 1, evidence_message_ids, and payload.
 Allowed events:
 - create_task payload MUST include title and initial_status. Use initial_status="pending" for a new commitment unless the evidence explicitly says work already started; use "in_progress" only for work already underway. Never omit initial_status, even when deadline or assignee is unknown.
+- Task assignee (create_task and update_task): when assigning a task, payload.assignee MUST be either null or the nested object {"user_id":"<exact listed user UUID>","display_name":"<exact listed canonical display_name>"}. NEVER emit flat keys like assignee_user_id or assignee_name in payload (those keys exist only in read-only task snapshots).
 - A task deadline, when present, must contain exactly these keys: iso, precision, timezone, source_text. precision is a string VALUE: "date" or "datetime". Never add a separate "date" or "due_date" key. The calendar date belongs inside iso.
-- Valid new-commitment example: {"schema_version":"2.0","event_type":"create_task","confidence":0.95,"evidence_message_ids":["<message UUID>"],"payload":{"title":"Prepare the API testing checklist","initial_status":"pending","deadline":{"iso":"2027-01-15T23:59:59+00:00","precision":"date","timezone":"UTC","source_text":"2027-01-15"}}}. Replace the example UUID, timezone, and date with values supported by the actual evidence and room context.
-- update_task requires target_task_id and only explicitly changed payload fields. It may include status pending|in_progress only for an explicit reopening of a completed task.
+- Valid new-commitment example: {"schema_version":"2.0","event_type":"create_task","confidence":0.95,"evidence_message_ids":["<message UUID>"],"payload":{"title":"Prepare the API testing checklist","initial_status":"pending","assignee":{"user_id":"<exact listed user UUID>","display_name":"<exact listed canonical display_name>"},"deadline":{"iso":"2027-01-15T23:59:59+00:00","precision":"date","timezone":"UTC","source_text":"2027-01-15"}}}. Replace the example UUID, timezone, and date with values supported by the actual evidence and room context.
+- update_task requires target_task_id and only explicitly changed payload fields (using payload.assignee as {"user_id","display_name"} or null when reassigning). It may include status pending|in_progress only for an explicit reopening of a completed task.
 - change_task_status requires target_task_id and payload status pending|in_progress|blocked|completed|cancelled plus optional reason.
 - create_decision payload: title, description, state proposed|confirmed|rejected.
 - update_decision requires target_decision_id and changed title, description, or state.
 - supersede_decision requires target_decision_id and payload.replacement with title, description, state="confirmed".
 - abstain payload: reason ambiguous_target|insufficient_evidence|unresolved_assignee|unresolved_deadline|not_actionable|other and detail.
-- create_note payload: type Observation|Insight|Reminder|Resource|Architecture|Conclusion|Risk|Idea and content.
+- create_note payload: type Observation|Insight|Reminder|Resource|Architecture|Conclusion|Risk|Idea and content. NEVER use create_note for an explicit task commitment or third-person task assignment (e.g. "<Name> will do X").
 - upsert_document payload: type Meeting Summary|Catch Up Summary|Architecture|Brainstorm|Research|Requirements|Sprint Summary|Design Notes|General Documentation, title, and content. Never represent a decision with these compatibility events.
 
 RULES:
@@ -84,8 +99,8 @@ RULES:
 4. Suggestions and requests are not commitments. Create a task for accepted ownership, explicit responsibility, or a clear commitment. An unassigned task is allowed only for a clearly agreed actionable responsibility.
 4a. Direct first-person future commitments such as "I will complete X", "I'll review X", and "I will prepare X" are explicit accepted ownership and MUST produce create_task only when they are genuinely new and do not correct or refer to an existing task snapshot. Use the authenticated sender only when their exact observed user ID and canonical display name are listed above.
 4b. "We should X" is normally a proposal, not accepted ownership; abstain or require context unless the conversation clearly records agreement or assignment.
-4c. A direct statement by a room participant that a named person will do a specific action (for example "Ram will do API testing today") is a task assignment, not an Observation note. If the named person cannot be matched to an observed authenticated participant ID, still create the task WITHOUT an assignee when the responsibility itself is clear; do not invent a user ID or display name. If the statement is merely speculative, abstain.
-5. A short reply such as Done, Sounds good, or Monday inherits meaning only when the conversation clearly resolves one target.
+4c. A direct statement by a room participant that a named person will do a specific action (for example "Ram will do API testing today", "Siddharth will take the meeting tomorrow", or "Fine, Od will take the meeting today") is a task assignment (create_task), not an Observation note. If the named person cannot be uniquely matched to one listed observed authenticated participant ID (or two participants share that name), still create the task WITHOUT an assignee (omit payload.assignee or set it to null); do not invent a user ID or display name. If the statement is merely speculative, abstain.
+5. Cross-message request and acceptance: when a historical or earlier message asks someone to do work (e.g. "Od, can you take the freshers meeting today?") and a new candidate message accepts it (e.g. "OK, I will", "sure I'll take it"), emit ONE create_task with evidence_message_ids containing BOTH the request message UUID and the acceptance message UUID, and assign it to the accepting participant if uniquely listed in observed participants. A short reply such as Done, Sounds good, or Monday inherits meaning only when the conversation clearly resolves one target.
 6. Do not invent assignees. Use only listed observed participant user IDs and their exact canonical display_name. Aliases help interpret messages but must not be returned as the assignment display name. These identities are observed authenticated participants, not proof of formal room membership.
 7. Resolve relative dates from the evidence message timestamp in ${timezone}. A date-only deadline must use precision="date" and an ISO datetime at local end-of-day (23:59:59) with the timezone's numeric UTC offset; never return YYYY-MM-DD alone. If resolution is unsafe, abstain.
 8. Omitted update fields must remain omitted. Never repeat guessed defaults.

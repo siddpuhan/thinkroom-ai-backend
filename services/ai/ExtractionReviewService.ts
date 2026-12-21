@@ -68,6 +68,10 @@ export function mapSanitizedReasonLabel(
     return "AI provider declined to process this burst";
   }
   if (eventType === "unresolved_burst") {
+    const reason = typeof failureReason === "string" ? failureReason.toLowerCase() : "";
+    if (reason.includes("omitted from provider extraction")) {
+      return "Message was omitted from AI extraction";
+    }
     return "AI extraction could not complete within retry budget";
   }
 

@@ -628,3 +628,77 @@ test("DeadlineService normalizes today, tomorrow, and end of day across DST boun
   assert.equal(fallTomorrow?.iso, "2026-11-02T23:59:59-05:00");
   assert.equal(DeadlineService.validate(fallTomorrow!), null);
 });
+
+test("GroqPromptManager schema and prompt enforce nested assignee and cross-message request/acceptance rules", () => {
+  const rf = GroqPromptManager.getResponseFormat();
+  const assigneeProp = (rf.json_schema.schema.properties.events.items.properties.payload as any).properties.assignee;
+  assert.deepEqual(assigneeProp.required, ["user_id", "display_name"]);
+  assert.equal(assigneeProp.additionalProperties, false);
+
+  const prompt = GroqPromptManager.getSystemPrompt("", {
+    room_id: roomId,
+    timezone: "Asia/Kolkata",
+    members: [],
+    tasks: [],
+    decisions: [],
+    pending_events: [],
+    authorized_message_ids: new Set()
+  });
+  assert.match(prompt, /NEVER emit flat keys like assignee_user_id or assignee_name/i);
+  assert.match(prompt, /NEVER use create_note for an explicit task commitment/i);
+  assert.match(prompt, /Cross-message request and acceptance/i);
+});
+
+test("task reassignment update preserves stable task ID and appends provenance", async () => {
+  const newAssigneeId = "00000000-0000-4000-8000-000000000088";
+  const queries: Array<{ sql: string; values: unknown[] }> = [];
+  const client = {
+    async query(sql: string, values: unknown[] = []) {
+      const n = sql.replace(/\s+/g, " ").trim();
+      queries.push({ sql: n, values });
+      if (n.startsWith("SELECT * FROM tasks WHERE id = $1 AND room_id = $2")) {
+        return {
+          rows: [{
+            id: taskId,
+            room_id: roomId,
+            title: "Take the meeting",
+            description: "",
+            priority: "medium",
+            status: "pending",
+            assigned_to_name: "Od",
+            assigned_to_user_id: userId,
+            assignment_verification: "observed_participant",
+            deadline: null,
+          }]
+        };
+      }
+      if (n.startsWith("UPDATE tasks SET")) {
+        return {
+          rows: [{
+            id: taskId,
+            room_id: roomId,
+            title: "Take the meeting",
+            status: "pending",
+            assigned_to_name: "Siddharth",
+            assigned_to_user_id: newAssigneeId,
+          }]
+        };
+      }
+      return { rows: [] };
+    }
+  };
+
+  const res = await TaskService.applyUpdateEvent(roomId, event({
+    schema_version: "2.0",
+    event_type: "update_task",
+    target_task_id: taskId,
+    confidence: 0.9,
+    evidence_message_ids: [messageId],
+    payload: { assignee: { user_id: newAssigneeId, display_name: "Siddharth" } }
+  }), client);
+
+  assert.equal(res.action, "updated");
+  assert.equal(res.task?.id, taskId);
+  assert.equal(res.task?.assigned_to_user_id, newAssigneeId);
+  assert.equal(queries.some(q => q.sql.startsWith("INSERT INTO workspace_item_sources")), true);
+});

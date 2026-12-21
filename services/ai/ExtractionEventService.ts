@@ -91,6 +91,40 @@ export class ExtractionEventService {
     return result.rows[0];
   }
 
+  static async recordUnresolvedAssignment(
+    roomId: string,
+    taskId: string,
+    evidenceMessageIds: string[],
+    client: any
+  ) {
+    const diagnostic = {
+      kind: "unresolved_assignment",
+      task_id: taskId,
+      evidence_message_ids: [...evidenceMessageIds].sort()
+    };
+    const result = await client.query(
+      `INSERT INTO ai_extraction_events
+         (room_id, schema_version, event_type, event_fingerprint, proposed_target_id,
+          evidence_message_ids, confidence, payload, disposition, failure_reason)
+       VALUES ($1, '2.0', 'create_task', $2, $3, $4::uuid[], NULL, $5::jsonb,
+               'needs_review', 'Named assignee could not be verified as a unique room member')
+       ON CONFLICT (room_id, event_fingerprint)
+       DO UPDATE SET proposed_target_id = EXCLUDED.proposed_target_id,
+                     disposition = EXCLUDED.disposition,
+                     failure_reason = EXCLUDED.failure_reason,
+                     updated_at = NOW()
+       RETURNING *`,
+      [
+        roomId,
+        eventFingerprint(roomId, diagnostic),
+        taskId,
+        evidenceMessageIds,
+        JSON.stringify({ kind: "unresolved_assignment", task_id: taskId })
+      ]
+    );
+    return result.rows[0];
+  }
+
   static validateEvidence(event: ExtractionEvent, authorizedMessageIds: Set<string>): string | null {
     for (const messageId of event.evidence_message_ids) {
       if (!authorizedMessageIds.has(messageId)) return `Evidence message ${messageId} is outside the authorized room context`;

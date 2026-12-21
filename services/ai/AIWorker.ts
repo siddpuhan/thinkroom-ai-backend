@@ -696,9 +696,19 @@ export class AIWorker {
       const timestamp = new Date().toISOString();
       const fallbackSourceId = newMessages[newMessages.length - 1].id;
       const eventsToEmit: Array<{ eventName: string; payload: any }> = [];
+      const coveredMessageIds = new Set<string>();
+      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
       for (const invalid of payload.invalid_events) {
         await ExtractionEventService.quarantineInvalid(roomId, invalid, dbClient);
+        const rawRecord = invalid.raw && typeof invalid.raw === "object" ? invalid.raw as Record<string, unknown> : {};
+        if (Array.isArray(rawRecord.evidence_message_ids)) {
+          for (const id of rawRecord.evidence_message_ids) {
+            if (typeof id === "string" && uuidPattern.test(id)) {
+              coveredMessageIds.add(id);
+            }
+          }
+        }
         const safeEventType = /^[a-z_]{1,64}$/.test(invalid.event_type) ? invalid.event_type : "unknown";
         this.logStage("AI_EXTRACTION_QUARANTINED", {
           roomId,
@@ -741,6 +751,9 @@ export class AIWorker {
 
       currentStage = "event_processing";
       for (const event of payload.events) {
+        for (const id of event.evidence_message_ids) {
+          coveredMessageIds.add(id);
+        }
         const existingRecord = await dbClient.query(
           `SELECT disposition FROM ai_extraction_events WHERE room_id = $1 AND event_fingerprint = $2`,
           [roomId, eventFingerprint(roomId, event)]
@@ -759,7 +772,8 @@ export class AIWorker {
             ? `Deadline timezone ${deadline.timezone} does not match room timezone ${extractionContext.timezone}`
             : DeadlineService.validate(deadline)
           : null;
-        if (evidenceError || memberError || deadlineError || event.confidence < 0.6) {
+        const allowUnassignedFallback = event.event_type === 'create_task' && Boolean(memberError) && !evidenceError && !deadlineError && event.confidence >= 0.6;
+        if (evidenceError || (memberError && !allowUnassignedFallback) || deadlineError || event.confidence < 0.6) {
           await ExtractionEventService.createRecord(roomId, event, event.confidence < 0.6 ? 'needs_review' : 'failed_validation', dbClient, evidenceError || memberError || deadlineError || 'Confidence below acceptance threshold');
           eventsQuarantined++;
           continue;
@@ -768,9 +782,16 @@ export class AIWorker {
         let accepted = false;
         let unresolvedReason: string | null = null;
         if (event.event_type === 'create_task') {
-          const result = await TaskService.applyCreateEvent(roomId, event, dbClient);
+          const eventToApply = allowUnassignedFallback
+            ? { ...event, payload: { ...event.payload, assignee: null } }
+            : event;
+          const result = await TaskService.applyCreateEvent(roomId, eventToApply, dbClient);
           if (result.action === 'created') {
             accepted = true; tasksInserted++;
+            if (allowUnassignedFallback) {
+              await ExtractionEventService.recordUnresolvedAssignment(roomId, result.task.id, event.evidence_message_ids, dbClient);
+              eventsQuarantined++;
+            }
             this.logStage("TASK_CREATED", { roomId, taskId: result.task.id, eventType: event.event_type });
             eventsToEmit.push({ eventName: 'task_created', payload: { ...result.task, roomId, assignedToName: result.task.assigned_to_name, timestamp, userId } });
           } else { unresolvedReason = result.reason; tasksSkipped++; }
@@ -843,6 +864,24 @@ export class AIWorker {
           reason: "no_accepted_events",
           proposedEvents: payload.events.length,
           invalidEvents: payload.invalid_events.length
+        });
+      }
+
+      for (const relevantMessageId of relevance.relevantMessageIds) {
+        if (coveredMessageIds.has(relevantMessageId)) continue;
+        await ExtractionEventService.recordUnresolvedBurst(
+          roomId,
+          [relevantMessageId],
+          "unresolved_burst",
+          "Candidate message omitted from provider extraction output",
+          { model: selectedModel, reason: "omitted_relevant_message" },
+          dbClient
+        );
+        eventsQuarantined++;
+        this.logStage("AI_EXTRACTION_OMITTED_MESSAGE_DURABLE", {
+          roomId,
+          messageId: relevantMessageId,
+          disposition: "needs_review"
         });
       }
 

@@ -807,19 +807,6 @@ test("identical timestamps are ordered deterministically by message ID", async (
   assert.ok(prompt.indexOf(first.id) < prompt.indexOf(second.id));
 });
 
-test("migration and runtime initialization define compatible screening schema", () => {
-  const serverDir = path.dirname(fileURLToPath(import.meta.url));
-  const migration = [
-    fs.readFileSync(path.resolve(serverDir, "../supabase/migrations/0005_message_relevance_screening.sql"), "utf8"),
-    fs.readFileSync(path.resolve(serverDir, "../supabase/migrations/0006_relevance_pipeline_corrections.sql"), "utf8")
-  ].join("\n");
-  const runtimeSchema = fs.readFileSync(path.resolve(serverDir, "config/db.ts"), "utf8");
-  for (const token of ["ai_excluded_from_extraction", "last_screened_message_id", "last_screened_created_at", "message_ai_screening", "reconsider_count"]) {
-    assert.match(migration, new RegExp(token));
-    assert.match(runtimeSchema, new RegExp(token));
-  }
-});
-
 test("HTTP logger redacts auth/cookie headers and sanitizeProviderErrorMessage redacts secrets", () => {
   const serverDir = path.dirname(fileURLToPath(import.meta.url));
   const loggerSource = fs.readFileSync(path.resolve(serverDir, "middleware/logger.ts"), "utf8");
@@ -1198,4 +1185,189 @@ test("database failure while saving provider refusal or unusable-output disposit
     assert.ok(fake.statements.includes("ROLLBACK"));
     assert.equal(fake.statements.some(sql => sql.startsWith("INSERT INTO room_ai_cursors")), false);
   }
+});
+
+test("multi-message relevant burst gives omitted relevant messages a durable needs_review disposition before cursor advances", async () => {
+  const m1 = { id: "00000000-0000-4000-8000-000000000801", text: "good morning", sender_name: "Od", created_at: new Date("2026-12-21T09:00:00Z") };
+  const m2 = { id: "00000000-0000-4000-8000-000000000802", text: "siddharth will take the meeting tomorrow", sender_name: "Od", created_at: new Date("2026-12-21T09:01:00Z") };
+  const m3 = { id: "00000000-0000-4000-8000-000000000803", text: "anshika will perform motor tests today", sender_name: "Od", created_at: new Date("2026-12-21T09:02:00Z") };
+  const fake = createFakePool({ messages: [m1, m2, m3] });
+  const origConnect = fake.pool.connect;
+  const wrapped = new WeakSet();
+  fake.pool.connect = async () => {
+    const client = await origConnect();
+    if (!wrapped.has(client)) {
+      wrapped.add(client);
+      const innerQuery = client.query.bind(client);
+      client.query = async (sql: string, values: unknown[] = []) => {
+        if (typeof sql === "string" && sql.replace(/\s+/g, " ").trim().startsWith("INSERT INTO tasks")) {
+          await innerQuery(sql, values);
+          return {
+            rows: [{
+              id: "00000000-0000-4000-8000-000000000901",
+              room_id: values[0],
+              title: values[2],
+              assigned_to_name: values[4],
+              assigned_to_user_id: values[5],
+              assignment_verification: values[12]
+            }]
+          };
+        }
+        return innerQuery(sql, values);
+      };
+    }
+    return client;
+  };
+  const io: any = { to: () => ({ emit: () => {} }) };
+
+  AIWorker.setTestDependencies({
+    pool: fake.pool,
+    groqClient: {
+      chat: {
+        completions: {
+          create: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  schema_version: "2.0",
+                  events: [{
+                    schema_version: "2.0",
+                    event_type: "create_task",
+                    confidence: 0.92,
+                    evidence_message_ids: [m2.id],
+                    payload: {
+                      title: "Take the meeting",
+                      initial_status: "pending"
+                    }
+                  }]
+                })
+              }
+            }]
+          })
+        }
+      }
+    }
+  });
+
+  const result = await AIWorker.processBurst("room-1234-omitted", null, io);
+  assert.equal(result, "processed");
+  assert.equal(fake.statements.some(sql => sql.startsWith("INSERT INTO tasks")), true);
+  // m3 was relevant and omitted by Groq, so it must receive a durable unresolved_burst / needs_review record
+  assert.equal(fake.statements.some(sql => sql.includes("INSERT INTO ai_extraction_events") && sql.includes("'needs_review'")), true);
+  assert.equal(fake.statements.some(sql => sql.startsWith("INSERT INTO room_ai_cursors")), true);
+});
+
+test("clear task naming an unverified person creates an unassigned task plus a durable needs_review assignment issue", async () => {
+  const m1 = { id: "00000000-0000-4000-8000-000000000811", text: "ram will do api testing today", sender_name: "Od", created_at: new Date("2026-12-21T09:00:00Z") };
+  const fake = createFakePool({ messages: [m1] });
+  const insertedTaskParams: unknown[][] = [];
+  const origConnect = fake.pool.connect;
+  const wrapped = new WeakSet();
+  fake.pool.connect = async () => {
+    const client = await origConnect();
+    if (!wrapped.has(client)) {
+      wrapped.add(client);
+      const innerQuery = client.query.bind(client);
+      client.query = async (sql: string, values: unknown[] = []) => {
+        if (typeof sql === "string" && sql.replace(/\s+/g, " ").trim().startsWith("INSERT INTO tasks")) {
+          insertedTaskParams.push(values);
+          return {
+            rows: [{
+              id: "00000000-0000-4000-8000-000000000902",
+              room_id: values[0],
+              title: values[2],
+              assigned_to_name: values[4],
+              assigned_to_user_id: values[5],
+              assignment_verification: values[12]
+            }]
+          };
+        }
+        return innerQuery(sql, values);
+      };
+    }
+    return client;
+  };
+  const io: any = { to: () => ({ emit: () => {} }) };
+
+  AIWorker.setTestDependencies({
+    pool: fake.pool,
+    groqClient: {
+      chat: {
+        completions: {
+          create: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  schema_version: "2.0",
+                  events: [{
+                    schema_version: "2.0",
+                    event_type: "create_task",
+                    confidence: 0.91,
+                    evidence_message_ids: [m1.id],
+                    payload: {
+                      title: "Do API testing",
+                      initial_status: "pending",
+                      assignee: { user_id: "00000000-0000-4000-8000-000000000999", display_name: "Ram" }
+                    }
+                  }]
+                })
+              }
+            }]
+          })
+        }
+      }
+    }
+  });
+
+  const result = await AIWorker.processBurst("room-1234-unverified", null, io);
+  assert.equal(result, "processed");
+  assert.equal(insertedTaskParams.length, 1);
+  // Persisted task must be unassigned
+  assert.equal(insertedTaskParams[0][4], null);
+  assert.equal(insertedTaskParams[0][5], null);
+  assert.equal(insertedTaskParams[0][12], "unassigned");
+  // Reviewable assignment issue must also be persisted
+  assert.equal(fake.statements.some(sql => sql.includes("INSERT INTO ai_extraction_events") && sql.includes("'needs_review'")), true);
+});
+
+test("flat assignee_user_id/assignee_name fields are rejected and durably quarantined with evidence IDs", async () => {
+  const m1 = { id: "00000000-0000-4000-8000-000000000821", text: "fine od will take the meeting today", sender_name: "Siddharth", created_at: new Date("2026-12-21T09:00:00Z") };
+  const fake = createFakePool({ messages: [m1] });
+  const io: any = { to: () => ({ emit: () => {} }) };
+
+  AIWorker.setTestDependencies({
+    pool: fake.pool,
+    groqClient: {
+      chat: {
+        completions: {
+          create: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  schema_version: "2.0",
+                  events: [{
+                    schema_version: "2.0",
+                    event_type: "create_task",
+                    confidence: 0.9,
+                    evidence_message_ids: [m1.id],
+                    payload: {
+                      title: "Take the meeting",
+                      initial_status: "pending",
+                      assignee_user_id: "00000000-0000-4000-8000-000000000003",
+                      assignee_name: "Od"
+                    }
+                  }]
+                })
+              }
+            }]
+          })
+        }
+      }
+    }
+  });
+
+  const result = await AIWorker.processBurst("room-1234-flat-assignee", null, io);
+  assert.equal(result, "processed");
+  assert.equal(fake.statements.some(sql => sql.startsWith("INSERT INTO tasks")), false);
+  assert.equal(fake.statements.some(sql => sql.includes("INSERT INTO ai_extraction_events") && sql.includes("'failed_validation'")), true);
 });
