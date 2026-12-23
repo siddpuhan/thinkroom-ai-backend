@@ -1947,7 +1947,7 @@ test('ExtractionReviewService and socket review handlers enforce safe projection
   assert.equal(page1.total, 3);
   assert.equal(page1.hasMore, true);
   assert.equal(page1.items.length, 2);
-  assert.deepEqual(Object.keys(page1.items[0]).sort(), ['category', 'confidence', 'disposition', 'id', 'reasonLabel', 'timestamp']);
+  assert.deepEqual(Object.keys(page1.items[0]).sort(), ['category', 'confidence', 'disposition', 'id', 'reasonLabel', 'sourcePreview', 'timestamp']);
   assert.equal(page1.items[0].id, ev1);
   assert.equal(page1.items[0].category, 'Task');
   assert.equal(page1.items[0].reasonLabel, 'Low confidence extraction requires review');

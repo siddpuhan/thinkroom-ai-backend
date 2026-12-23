@@ -8,6 +8,7 @@ import { DocumentService } from "../documents/DocumentService.js";
 import { MessageRelevanceService } from "./MessageRelevanceService.js";
 import { ExtractionContextBuilder, resolveObservedAssignee } from "./ExtractionContextBuilder.js";
 import { ExtractionEventService, eventFingerprint } from "./ExtractionEventService.js";
+import { resolveMeetingReschedule } from "./meetingFollowup.js";
 import { DecisionService } from "../decisions/DecisionService.js";
 import { logicalBurstKey, MAX_PHYSICAL_PROVIDER_ATTEMPTS_PER_LOGICAL_BURST, ProviderAttemptBudgetService } from "./ProviderAttemptBudgetService.js";
 import { DeadlineService } from "./DeadlineService.js";
@@ -390,7 +391,7 @@ export class AIWorker {
       const screenedCreatedAtStr = cursorRow?.last_screened_created_at_str || null;
       console.log(`[AI_DEBUG] CURSOR\nroom=${roomId}\nlast_created=${cursorCreatedAtStr || 'null'}\nlast_message=${cursorRow?.last_analyzed_message_id || 'null'}\nlast_screened_created=${screenedCreatedAtStr || 'null'}\nlast_screened_message=${cursorRow?.last_screened_message_id || 'null'}`);
 
-      let newMessages: Array<{ id: string; text: string; sender_name: string; created_at: Date }> = [];
+      let newMessages: Array<{ id: string; text: string; sender_name: string; sender_id?: string; created_at: Date }> = [];
       let previousCursorDesc = "None (Start of room history)";
 
       currentStage = "query_new_messages";
@@ -398,7 +399,7 @@ export class AIWorker {
         previousCursorDesc = `${cursorRow.last_analyzed_message_id || 'N/A'} (${cursorCreatedAtStr})`;
         // Compound screening watermark comparison using microsecond timestamp + UUID.
         const newMsgResult = await dbClient.query(
-          `SELECT id, text, sender_name, created_at FROM messages
+          `SELECT id, text, sender_name, created_at, sender_id FROM messages
            WHERE room_id = $1
              AND COALESCE(ai_excluded_from_extraction, false) = false
              AND (created_at > $2::timestamptz OR (created_at = $2::timestamptz AND id > $3))
@@ -409,7 +410,7 @@ export class AIWorker {
       } else {
         // First run for room: fetch all messages ordered chronologically
         const newMsgResult = await dbClient.query(
-          `SELECT id, text, sender_name, created_at FROM messages
+          `SELECT id, text, sender_name, created_at, sender_id FROM messages
            WHERE room_id = $1
              AND COALESCE(ai_excluded_from_extraction, false) = false
            ORDER BY created_at ASC, id ASC`,
@@ -436,7 +437,7 @@ export class AIWorker {
       // Reconsider a small persisted window of recently ordinary messages when
       // new context arrives. Each message is reconsidered at most twice.
       const reconsiderResult = await dbClient.query(
-        `SELECT m.id, m.text, m.sender_name, m.created_at
+        `SELECT m.id, m.text, m.sender_name, m.created_at, m.sender_id
          FROM message_ai_screening s
          JOIN messages m ON m.id = s.message_id
          WHERE s.room_id = $1
@@ -450,7 +451,7 @@ export class AIWorker {
         [roomId, newMessages[0].created_at, newMessages[0].id]
       );
       const reconsiderMessages = reconsiderResult.rows.reverse();
-      const candidateById = new Map<string, { id: string; text: string; sender_name: string; created_at: Date }>();
+      const candidateById = new Map<string, { id: string; text: string; sender_name: string; sender_id?: string; created_at: Date }>();
       for (const message of [...reconsiderMessages, ...newMessages]) candidateById.set(message.id, message);
       const candidateMessages = [...candidateById.values()].sort((a, b) => {
         const timeDelta = a.created_at.getTime() - b.created_at.getTime();
@@ -460,7 +461,7 @@ export class AIWorker {
       // 3. Fetch bounded historical context prior to the first candidate.
       const firstNewMsg = candidateMessages[0];
       const historyResult = await dbClient.query(
-        `SELECT id, text, sender_name, created_at FROM messages
+        `SELECT id, text, sender_name, created_at, sender_id FROM messages
          WHERE room_id = $1
            AND COALESCE(ai_excluded_from_extraction, false) = false
            AND (created_at < $2 OR (created_at = $2 AND id < $3))
@@ -750,7 +751,9 @@ export class AIWorker {
       }
 
       currentStage = "event_processing";
-      for (const event of payload.events) {
+      for (const proposed of payload.events) {
+        const followup = resolveMeetingReschedule(proposed, extractionContext.tasks, candidateMessages, historicalMessages);
+        const event = followup.event;
         for (const id of event.evidence_message_ids) {
           coveredMessageIds.add(id);
         }
@@ -773,6 +776,11 @@ export class AIWorker {
             : DeadlineService.validate(deadline)
           : null;
         const allowUnassignedFallback = event.event_type === 'create_task' && Boolean(memberError) && !evidenceError && !deadlineError && event.confidence >= 0.6;
+        if (followup.ambiguous && !evidenceError) {
+          await ExtractionEventService.createRecord(roomId, event, 'awaiting_context', dbClient, 'Ambiguous meeting reference');
+          eventsQuarantined++;
+          continue;
+        }
         if (evidenceError || (memberError && !allowUnassignedFallback) || deadlineError || event.confidence < 0.6) {
           await ExtractionEventService.createRecord(roomId, event, event.confidence < 0.6 ? 'needs_review' : 'failed_validation', dbClient, evidenceError || memberError || deadlineError || 'Confidence below acceptance threshold');
           eventsQuarantined++;
@@ -808,9 +816,11 @@ export class AIWorker {
             eventsToEmit.push({ eventName: 'task_updated', payload: { ...result.task, roomId, assignedToName: result.task.assigned_to_name, timestamp, userId } });
           } else { unresolvedReason = result.reason; tasksSkipped++; }
         } else if (event.event_type === 'create_decision') {
-          const decision = await DecisionService.create(roomId, event, dbClient);
-          accepted = true;
-          eventsToEmit.push({ eventName: 'decision_created', payload: decision });
+          const outcome = await DecisionService.applyCreate(roomId, event, dbClient);
+          if (outcome.decision) {
+            accepted = true;
+            eventsToEmit.push({ eventName: outcome.created ? 'decision_created' : 'decision_updated', payload: outcome.decision });
+          } else unresolvedReason = 'Existing decision needs clarification';
         } else if (event.event_type === 'update_decision') {
           const decision = await DecisionService.update(roomId, event, dbClient);
           if (decision) { accepted = true; eventsToEmit.push({ eventName: 'decision_updated', payload: decision }); }

@@ -11,6 +11,7 @@ export interface SafeReviewItem {
   timestamp: string;
   confidence: number | null;
   reasonLabel: string;
+  sourcePreview: string | null;
 }
 
 export interface ReviewListResult {
@@ -55,6 +56,9 @@ export function mapSanitizedReasonLabel(
   disposition: unknown,
   failureReason: unknown
 ): string {
+  if (failureReason === "Ambiguous meeting reference") return "More context is needed to identify the meeting";
+  if (failureReason === "Existing decision needs clarification") return "A decision with this title already exists. Its replacement was unclear";
+  if (failureReason === "Duplicate note") return "A matching note already exists in this room";
   if (disposition === "awaiting_context") {
     return "Waiting for additional room context";
   }
@@ -136,7 +140,10 @@ export class ExtractionReviewService {
     const total = Number(countResult.rows[0]?.total || 0);
 
     const rowsResult = await db.query(
-      `SELECT e.id, e.event_type, e.disposition, e.confidence, e.failure_reason, e.created_at, e.updated_at
+      `SELECT e.id, e.event_type, e.disposition, e.confidence, e.failure_reason, e.created_at, e.updated_at,
+              (SELECT LEFT(m.text, 240) FROM messages m
+               WHERE m.room_id = e.room_id AND NOT COALESCE(m.ai_excluded_from_extraction, false) AND m.id = ANY(e.evidence_message_ids)
+               ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS source_preview
        FROM ai_extraction_events e
        LEFT JOIN ai_extraction_review_dismissals d
          ON d.extraction_event_id = e.id AND d.room_id = e.room_id
@@ -162,6 +169,7 @@ export class ExtractionReviewService {
         disposition: toSafeDisposition(row.disposition),
         timestamp: ts instanceof Date ? ts.toISOString() : String(ts || ""),
         confidence,
+        sourcePreview: row.source_preview || null,
         reasonLabel: mapSanitizedReasonLabel(row.event_type, row.disposition, row.failure_reason),
       };
     });

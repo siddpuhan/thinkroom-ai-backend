@@ -25,6 +25,36 @@ export class DecisionService {
     return result.rows[0];
   }
 
+  // Called inside the worker's room-locked transaction, including for later events in the same burst.
+  static async applyCreate(roomId: string, event: Extract<ExtractionEvent, { event_type: 'create_decision' }>, client: any) {
+    const { title, description, state } = event.payload;
+    const candidates = await client.query(
+      `SELECT * FROM decisions WHERE room_id = $1 AND state IN ('proposed','confirmed')
+       AND lower(trim(title)) = lower(trim($2)) LIMIT 2 FOR UPDATE`, [roomId, title]
+    );
+    if (!candidates.rows.length) return { decision: await this.create(roomId, event, client), created: true };
+    const [prior] = candidates.rows;
+    if (candidates.rows.length === 1 && prior.state === state &&
+        prior.description.trim().toLowerCase() === description.trim().toLowerCase()) {
+      await this.recordSources(prior.id, event.evidence_message_ids, client);
+      return { decision: prior, created: false };
+    }
+    // A shared title alone does not authorize replacing an earlier choice.
+    // A confirmation can promote a proposal when the proposal's source is also cited.
+    if (candidates.rows.length === 1 && prior.state === 'proposed' && state === 'confirmed') {
+      const linked = await client.query(
+        `SELECT 1 FROM workspace_item_sources WHERE workspace_item_id = $1 AND item_type = 'decision'
+         AND message_id = ANY($2::uuid[]) LIMIT 1`, [prior.id, event.evidence_message_ids]
+      );
+      if (linked.rows.length) {
+        const decision = await this.update(roomId, { ...event, event_type: 'update_decision',
+          target_decision_id: prior.id, payload: { state, description } }, client);
+        return { decision, created: false };
+      }
+    }
+    return { decision: null, created: false };
+  }
+
   static async update(roomId: string, event: Extract<ExtractionEvent, { event_type: 'update_decision' }>, client: any) {
     const existing = await client.query(`SELECT * FROM decisions WHERE id = $1 AND room_id = $2 FOR UPDATE`, [event.target_decision_id, roomId]);
     if (!existing.rows[0] || existing.rows[0].state === 'superseded') return null;

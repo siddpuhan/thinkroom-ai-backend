@@ -217,7 +217,7 @@ function createFakePool(options: FakeDbOptions) {
       if (normalized.startsWith("SELECT last_analyzed_message_id")) return { rows: options.cursor ? [options.cursor] : [] };
       if (normalized.startsWith("SELECT m.id, m.text")) return { rows: options.reconsiderMessages || [] };
       if (normalized.includes("FROM messages") && normalized.includes("LIMIT 20")) return { rows: [] };
-      if (normalized.startsWith("SELECT id, text, sender_name, created_at FROM messages")) {
+      if (normalized.startsWith("SELECT id, text, sender_name, created_at, sender_id FROM messages")) {
         let rows = options.messages.filter(message =>
           !message.ai_excluded_from_extraction && (!message.room_id || message.room_id === values[0])
         );
@@ -359,7 +359,7 @@ test("cursor and reconsideration queries compare timestamptz values with stable 
   await AIWorker.processBurst("timestamp-cursor-room", null, io);
 
   const incrementalSql = fake.statements.find(sql =>
-    sql.startsWith("SELECT id, text, sender_name, created_at FROM messages") && sql.includes("created_at > $2::timestamptz")
+    sql.startsWith("SELECT id, text, sender_name, created_at, sender_id FROM messages") && sql.includes("created_at > $2::timestamptz")
   );
   assert.ok(incrementalSql);
   assert.match(incrementalSql, /created_at = \$2::timestamptz AND id > \$3/);
@@ -534,7 +534,7 @@ test("exact QA commitments create two distinct sourced tasks and remain idempote
       if (normalized.startsWith("SELECT last_analyzed_message_id")) return { rows: [] };
       if (normalized.startsWith("SELECT m.id, m.text")) return { rows: [] };
       if (normalized.includes("FROM messages") && normalized.includes("LIMIT 20")) return { rows: [] };
-      if (normalized.startsWith("SELECT id, text, sender_name, created_at FROM messages")) return { rows: [homepageMessage, migrationMessage] };
+      if (normalized.startsWith("SELECT id, text, sender_name, created_at, sender_id FROM messages")) return { rows: [homepageMessage, migrationMessage] };
       if (normalized.startsWith("SELECT content FROM summaries")) return { rows: [] };
       if (normalized.startsWith("SELECT disposition FROM ai_extraction_events")) {
         const disposition = dispositions.get(values[1]);
@@ -1087,7 +1087,7 @@ test("valid extraction followed by provenance failure on final retry rolls back 
             }
           : { rows: [] };
       }
-      if (normalized.startsWith("SELECT id, text, sender_name, created_at FROM messages WHERE room_id = $1 AND COALESCE") && !normalized.includes("created_at >")) {
+      if (normalized.startsWith("SELECT id, text, sender_name, created_at, sender_id FROM messages WHERE room_id = $1 AND COALESCE") && !normalized.includes("created_at >")) {
         return { rows: committedCursors > 0 ? [] : [message] };
       }
       if (normalized.startsWith("SELECT timezone FROM room_ai_settings")) return { rows: [{ timezone: "UTC" }] };

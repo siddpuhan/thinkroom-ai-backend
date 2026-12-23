@@ -33,10 +33,12 @@ export class DocumentService {
   static async findMatchingDocument(roomId: string, category: string, title: string, client?: any) {
     const db = client || getDB();
     const result = await db.query(
-      `SELECT * FROM documents WHERE room_id = $1 AND category = $2 AND deleted_at IS NULL ORDER BY updated_at DESC`,
+      `SELECT * FROM documents WHERE room_id = $1 AND category = $2 AND deleted_at IS NULL AND COALESCE(archived,false) = false ORDER BY updated_at DESC`,
       [roomId, category]
     );
 
+    const exact = result.rows.find((row: any) => row.title.trim().toLowerCase() === title.trim().toLowerCase());
+    if (exact) return exact;
     for (const row of result.rows) {
       if (areDocumentsSimilar({ category, title }, { category: row.category, title: row.title })) {
         return row;
@@ -135,14 +137,20 @@ export class DocumentService {
     const existing = await this.findMatchingDocument(docData.roomId, docData.category, docData.title, db);
 
     if (existing) {
-      const updatedContent = docData.content || existing.content;
+      const addition = docData.content?.trim();
+      const previous = existing.content || '';
+      const appendRequirement = docData.category === 'Requirements' && typeof previous === 'string'
+        && previous && addition && !addition.includes(previous);
+      const updatedContent = appendRequirement
+        ? (previous.split(/\n\s*\n/).includes(addition) ? previous : previous + '\n\n' + addition)
+        : addition || previous;
       const updatedSummary = docData.summary || existing.summary;
       const result = await db.query(
         `UPDATE documents
          SET content = $1, summary = $2, updated_at = NOW()
-         WHERE id = $3
+         WHERE id = $3 AND room_id = $4
          RETURNING *`,
-        [updatedContent, updatedSummary, existing.id]
+        [updatedContent, updatedSummary, existing.id, docData.roomId]
       );
       const updatedDoc = result.rows[0];
       if (docData.sourceMessageId) {

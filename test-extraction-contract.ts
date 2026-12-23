@@ -334,3 +334,75 @@ test("explicit named work without verified identity remains an unassigned task c
     assert.equal(parsed.events[0].payload.initial_status, "pending");
   }
 });
+
+
+test("client meeting follow-up changes only its deadline and leaves ambiguous references for review", async () => {
+  const { resolveMeetingReschedule } = await import("./services/ai/meetingFollowup.js");
+  const proposal = GroqJsonParser.parse(JSON.stringify({ schema_version: "2.0", events: [{
+    schema_version: "2.0", event_type: "create_task", confidence: .95, evidence_message_ids: [messageId],
+    payload: { title: "Take meeting tomorrow", initial_status: "pending",
+      assignee: { user_id: memberId, display_name: "Siddharth" },
+      deadline: { iso: "2026-12-24T23:59:59Z", precision: "date", timezone: "UTC", source_text: "tomorrow" } }
+  }] })).events[0];
+  const task = { id: taskId, title: "Take meetings for those clients today", status: "pending",
+    source_message_ids: ["request"], assignee_user_id: memberId, description: null, assignee_name: "Siddharth",
+    deadline: null, priority: "medium", completed_at: null, recent_activity: [] };
+  const history = [{ id: "request", text: "Siddharth pls take meetings for those clients today" }];
+  const reply = [{ id: messageId, sender_id: memberId, text: "I will take the meeting tomorrow" }];
+  if (proposal.event_type !== "create_task") throw Error("expected provider create fixture");
+  const od = { user_id: "00000000-0000-4000-8000-000000000010", display_name: "OD" };
+  const handoff = resolveMeetingReschedule({ ...proposal, payload: { ...proposal.payload, assignee: od } }, [task],
+    [{ ...reply[0], text: "Sorry tomorrow I cannot take the meeting. OD, you take the meeting in my place." }], history);
+  assert.equal(handoff.event.event_type, "update_task");
+  if (handoff.event.event_type !== "update_task") throw Error("expected handoff");
+  assert.equal(handoff.event.target_task_id, taskId);
+  assert.deepEqual(handoff.event.payload, { assignee: od });
+  const result = resolveMeetingReschedule(proposal, [task], reply, history);
+  assert.equal(result.event.event_type, "update_task");
+  if (result.event.event_type !== "update_task") throw Error("expected update");
+  assert.equal(result.event.target_task_id, taskId);
+  assert.deepEqual(Object.keys(result.event.payload), ["deadline"]);
+  assert.deepEqual(result.event.evidence_message_ids, [messageId]);
+  assert.equal(resolveMeetingReschedule(proposal, [task, { ...task, id: "second" }], reply, history).ambiguous, true);
+  assert.equal(resolveMeetingReschedule(proposal, [task], [{ ...reply[0], text: "I will take another meeting tomorrow" }], history).event.event_type, "create_task");
+});
+
+test("explicit proposals reach extraction and new workshop instructions survive duplicate checking", async () => {
+  const { MessageRelevanceService } = await import("./services/ai/MessageRelevanceService.js");
+  const { areNotesSimilar } = await import("./services/ai/DeduplicationService.js");
+  assert.equal(MessageRelevanceService.classifyBurst([{ id: messageId, text: "I propose using Redis to cache API responses." }], []).classification, "relevant");
+  const note = { type: "Reminder", content: "Attend the workshop" };
+  assert.equal(areNotesSimilar(note, { ...note, content: "Attend the workshop and bring a laptop" }), false);
+  assert.equal(areNotesSimilar(note, { ...note, content: "Attend the workshop." }), true);
+});
+
+test("requirements additions preserve the original text and replay once", async () => {
+  const { DocumentService } = await import("./services/documents/DocumentService.js");
+  const document = { id: taskId, category: "Requirements", title: "Authentication", content: "JWT required. Links expire after 15 minutes." };
+  const db = { query: async (sql: string, args: string[]) => {
+    if (sql.includes("UPDATE documents")) document.content = args[0];
+    else assert.match(sql, /SELECT .* FROM documents/);
+    return { rows: [document] };
+  }};
+  const update = { roomId: "101", category: document.category, title: document.title, content: "Limit resets to five per hour." };
+  await DocumentService.upsertDocument(update, db);
+  await DocumentService.upsertDocument(update, db);
+  assert.equal(document.content, "JWT required. Links expire after 15 minutes.\n\nLimit resets to five per hour.");
+});
+
+test("a provider create for the same confirmed decision preserves evidence without inserting a second card", async () => {
+  const { DecisionService } = await import("./services/decisions/DecisionService.js");
+  const prior = { id: taskId, title: "Client review schedule", description: "Meet Thursday", state: "confirmed" };
+  const queries: string[] = [];
+  const db = { query: async (sql: string) => {
+    queries.push(sql);
+    if (sql.includes("FROM decisions")) return { rows: [prior] };
+    assert.match(sql, /INSERT INTO workspace_item_sources/);
+    return { rows: [] };
+  }};
+  const event = { schema_version: "2.0" as const, event_type: "create_decision" as const, confidence: .95,
+    evidence_message_ids: [messageId], payload: { title: prior.title, description: prior.description, state: "confirmed" as const } };
+  assert.equal((await DecisionService.applyCreate("100", event, db)).decision.id, prior.id);
+  assert.equal((await DecisionService.applyCreate("100", { ...event, payload: { ...event.payload, description: "Meet Friday" } }, db)).decision, null);
+  assert.equal(queries.filter(q => q.includes("INSERT INTO decisions")).length, 0);
+});

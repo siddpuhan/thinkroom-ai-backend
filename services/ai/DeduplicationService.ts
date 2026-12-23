@@ -184,13 +184,10 @@ export function areNotesSimilar(
     return false;
   }
 
-  const tokensA = extractTokenSet(noteA.content);
-  const tokensB = extractTokenSet(noteB.content);
-
-  const overlap = calculateOverlapCoefficient(tokensA, tokensB);
-  const jaccard = calculateJaccardSimilarity(tokensA, tokensB);
-
-  return overlap >= NOTE_SIMILARITY_THRESHOLD || jaccard >= (NOTE_SIMILARITY_THRESHOLD - 0.05);
+  // A shared subject is insufficient: dates, negation and additional instructions matter.
+  const comparable = (text: string) => text.normalize("NFKC").toLowerCase().trim()
+    .replace(/\s+/g, " ").replace(/[.!]+$/, "");
+  return comparable(noteA.content) === comparable(noteB.content);
 }
 
 /**
