@@ -20,6 +20,9 @@ export class DocumentService {
         [docId, messageId]
       );
     } catch (err: any) {
+      if (client) {
+        throw err;
+      }
       console.warn(`[DOC SERVICE] Provenance record failed (non-fatal):`, err.message);
     }
   }
@@ -30,10 +33,12 @@ export class DocumentService {
   static async findMatchingDocument(roomId: string, category: string, title: string, client?: any) {
     const db = client || getDB();
     const result = await db.query(
-      `SELECT * FROM documents WHERE room_id = $1 AND category = $2 AND deleted_at IS NULL ORDER BY updated_at DESC`,
+      `SELECT * FROM documents WHERE room_id = $1 AND category = $2 AND deleted_at IS NULL AND COALESCE(archived,false) = false ORDER BY updated_at DESC`,
       [roomId, category]
     );
 
+    const exact = result.rows.find((row: any) => row.title.trim().toLowerCase() === title.trim().toLowerCase());
+    if (exact) return exact;
     for (const row of result.rows) {
       if (areDocumentsSimilar({ category, title }, { category: row.category, title: row.title })) {
         return row;
@@ -132,14 +137,20 @@ export class DocumentService {
     const existing = await this.findMatchingDocument(docData.roomId, docData.category, docData.title, db);
 
     if (existing) {
-      const updatedContent = docData.content || existing.content;
+      const addition = docData.content?.trim();
+      const previous = existing.content || '';
+      const appendRequirement = docData.category === 'Requirements' && typeof previous === 'string'
+        && previous && addition && !addition.includes(previous);
+      const updatedContent = appendRequirement
+        ? (previous.split(/\n\s*\n/).includes(addition) ? previous : previous + '\n\n' + addition)
+        : addition || previous;
       const updatedSummary = docData.summary || existing.summary;
       const result = await db.query(
         `UPDATE documents
          SET content = $1, summary = $2, updated_at = NOW()
-         WHERE id = $3
+         WHERE id = $3 AND room_id = $4
          RETURNING *`,
-        [updatedContent, updatedSummary, existing.id]
+        [updatedContent, updatedSummary, existing.id, docData.roomId]
       );
       const updatedDoc = result.rows[0];
       if (docData.sourceMessageId) {
@@ -152,7 +163,7 @@ export class DocumentService {
     return { document: newDoc, action: 'created' as const };
   }
 
-  static async update(docId: string, updates: Record<string, any>, client?: any) {
+  static async update(docId: string, updates: Record<string, any>, roomId: string, client?: any) {
     const db = client || getDB();
     const fields: string[] = [];
     const values: any[] = [];
@@ -169,14 +180,15 @@ export class DocumentService {
     if (fields.length === 0) return null;
 
     fields.push(`updated_at = CURRENT_TIMESTAMP`);
-    values.push(docId);
+    values.push(docId, roomId);
 
     const result = await db.query(`
       UPDATE documents SET ${fields.join(', ')}
-      WHERE id = $${queryIndex}
+      WHERE id = $${queryIndex} AND room_id = $${queryIndex + 1}
       RETURNING *
     `, values);
 
+    if (result.rows.length === 0) throw new Error(`Document ${docId} not found in room ${roomId}`);
     return result.rows[0];
   }
 
@@ -189,43 +201,43 @@ export class DocumentService {
     return result.rows;
   }
 
-  static async softDelete(docId: string, client?: any) {
+  static async softDelete(docId: string, roomId: string, client?: any) {
     const db = client || getDB();
     const result = await db.query(`
       UPDATE documents SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-      WHERE id = $1 RETURNING *
-    `, [docId]);
+      WHERE id = $1 AND room_id = $2 RETURNING *
+    `, [docId, roomId]);
 
-    if (result.rows.length === 0) throw new Error(`Document ${docId} not found`);
+    if (result.rows.length === 0) throw new Error(`Document ${docId} not found in room ${roomId}`);
     return result.rows[0];
   }
 
-  static async restore(docId: string, client?: any) {
+  static async restore(docId: string, roomId: string, client?: any) {
     const db = client || getDB();
     const result = await db.query(`
       UPDATE documents SET deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
-      WHERE id = $1 RETURNING *
-    `, [docId]);
+      WHERE id = $1 AND room_id = $2 RETURNING *
+    `, [docId, roomId]);
 
-    if (result.rows.length === 0) throw new Error(`Document ${docId} not found`);
+    if (result.rows.length === 0) throw new Error(`Document ${docId} not found in room ${roomId}`);
     return result.rows[0];
   }
 
-  static async hardDelete(docId: string, client?: any) {
+  static async hardDelete(docId: string, roomId: string, client?: any) {
     const db = client || getDB();
-    const result = await db.query(`DELETE FROM documents WHERE id = $1 RETURNING *`, [docId]);
-    if (result.rows.length === 0) throw new Error(`Document ${docId} not found`);
+    const result = await db.query(`DELETE FROM documents WHERE id = $1 AND room_id = $2 RETURNING *`, [docId, roomId]);
+    if (result.rows.length === 0) throw new Error(`Document ${docId} not found in room ${roomId}`);
     return result.rows[0];
   }
 
-  static async toggleArchive(docId: string, archived: boolean, client?: any) {
+  static async toggleArchive(docId: string, archived: boolean, roomId: string, client?: any) {
     const db = client || getDB();
     const result = await db.query(`
       UPDATE documents SET archived = $1, updated_at = CURRENT_TIMESTAMP
-      WHERE id = $2 RETURNING *
-    `, [archived, docId]);
+      WHERE id = $2 AND room_id = $3 RETURNING *
+    `, [archived, docId, roomId]);
 
-    if (result.rows.length === 0) throw new Error(`Document ${docId} not found`);
+    if (result.rows.length === 0) throw new Error(`Document ${docId} not found in room ${roomId}`);
     return result.rows[0];
   }
 }
